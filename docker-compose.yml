@@ -10,6 +10,46 @@ services:
       - database
     restart: unless-stopped
 
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev"]
+    ports:
+      - "127.0.0.1:7080:8080"
+    environment:
+      KC_HOSTNAME: "http://localhost:7080"
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_ADMIN_USERNAME:-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_ADMIN_PASSWORD:?Set KC_ADMIN_PASSWORD in .env}"
+      KC_DB: postgres
+      KC_DB_URL: "jdbc:postgresql://keycloak-db:5432/keycloak"
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: "${KC_DB_PASSWORD:?Set KC_DB_PASSWORD in .env}"
+      KC_HEALTH_ENABLED: "true"
+      KC_LOG_LEVEL: info
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    networks:
+      - bw-control
+      - keycloak-database
+    restart: unless-stopped
+
+  keycloak-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: "${KC_DB_PASSWORD:?Set KC_DB_PASSWORD in .env}"
+    volumes:
+      - keycloak-dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - keycloak-database
+    restart: unless-stopped
+
   db:
     image: postgres:17
     environment:
@@ -59,6 +99,7 @@ services:
 volumes:
   dbdata:
   bw-storage:
+  keycloak-dbdata:
 networks:
   bw-control:
     ipam:
@@ -67,4 +108,6 @@ networks:
   backend:
     internal: true
   database:
+    internal: true
+  keycloak-database:
     internal: true

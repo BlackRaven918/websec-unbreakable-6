@@ -22,6 +22,37 @@ Stoppen doe je met `docker compose down`. Wil je opnieuw beginnen met een lege d
 
 Leeft de app? `curl http://localhost:8080/health` geeft `ok`.
 
+## Keycloak-beheerconsole (lokale ontwikkeling)
+
+Vul `KC_ADMIN_USERNAME`, `KC_ADMIN_PASSWORD` en `KC_DB_PASSWORD` in `.env` in
+(zie `.env.example`). Bij een nieuwe database maakt Keycloak met de eerste twee
+waarden een tijdelijke beheerder in de `master`-realm aan. Gebruik deze realm
+uitsluitend voor beheer. Een wijziging van de bootstrapwaarden wijzigt geen
+bestaand beheerdersaccount.
+
+```bash
+docker compose config --quiet
+docker compose up -d keycloak
+docker compose logs --tail=50 keycloak
+curl --fail http://localhost:7080/realms/master/.well-known/openid-configuration
+```
+
+Open **http://localhost:7080/admin/** en meld aan met de Keycloak-beheerder uit
+`.env`. De hostpoort `7080` verwijst naar containerpoort `8080`; toegang is
+beperkt tot localhost. Vanaf een andere computer gebruik je
+`ssh -N -L 7080:127.0.0.1:7080 gebruiker@server` en open je dezelfde URL.
+
+Keycloak gebruikt PostgreSQL in `keycloak-db`, met een eigen database en
+gebruiker `keycloak`. Het volume `keycloak-dbdata` bewaart realms, gebruikers
+en clients bij herstarts. De applicatiedatabase wordt niet gewijzigd. Gebruik
+`docker compose restart keycloak` om te herstarten en verwijder geen volumes.
+
+Deze configuratie volgt de [officiële Docker-snelstart voor Keycloak 26.8.2](https://www.keycloak.org/getting-started/getting-started-docker)
+en gebruikt `start-dev` voor lokale toegang tot de beheerconsole. De
+HTTPS-issuer via de reverse proxy, app-realm en OIDC-koppeling van opdracht 4
+moeten nog worden ingericht voordat de app Keycloak als identity provider kan
+gebruiken.
+
 ## Opbouw
 
 De app bestaat uit twee delen in één container: een single page app (SPA) die in je browser draait, en een API op de server. De SPA praat met de API in JSON. Open de developer tools van je browser (tabblad Network) om te zien wat er over en weer gaat.
