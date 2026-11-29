@@ -36,7 +36,8 @@ WHERE m."IdentityIssuer" IS NULL AND m."SenderSub" IS NULL AND m."RecipientSub" 
 """
 if args.apply:
     sql += f"""
-UPDATE "Messages" m SET "SenderSub" = s.sub, "RecipientSub" = r.sub, "IdentityIssuer" = {issuer}
+UPDATE "Messages" m
+SET "SenderSub" = s.sub, "RecipientSub" = r.sub, "IdentityIssuer" = {issuer}, "AuthorizationState" = 1
 FROM identity_mapping s, identity_mapping r
 WHERE m."Sender" = s.old_name AND m."Recipient" = r.old_name
 AND m."IdentityIssuer" IS NULL AND m."SenderSub" IS NULL AND m."RecipientSub" IS NULL;
@@ -44,4 +45,4 @@ AND m."IdentityIssuer" IS NULL AND m."SenderSub" IS NULL AND m."RecipientSub" IS
 sql += "COMMIT;" if args.apply else "ROLLBACK;"
 subprocess.run(["docker", "compose", "exec", "-T", "db", "psql", "-U", "unbreakable",
                 "-d", "unbreakable", "-v", "ON_ERROR_STOP=1"], input=sql, text=True, check=True)
-print("Mapping applied. Names, ciphertext and HMAC were preserved." if args.apply else "Dry-run only; no changes applied.")
+print("Mapping applied. Matched messages are queued for OpenFGA synchronization." if args.apply else "Dry-run only; no changes applied.")

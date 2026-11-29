@@ -19,7 +19,9 @@ async function call(method, path, body) {
         throw new Error('Je sessie is verlopen of ongeldig. Meld je opnieuw aan.');
     }
     if (!response.ok) {
-        throw new Error(`${method} ${path} gaf ${response.status}`);
+        const error = new Error(`${method} ${path} gaf ${response.status}`);
+        error.status = response.status;
+        throw error;
     }
 
     const type = response.headers.get('Content-Type') || '';

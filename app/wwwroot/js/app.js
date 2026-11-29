@@ -5,6 +5,7 @@ import { initAuth, login, logout } from './auth.js';
 import { encryptMessage, decryptMessage, isEncryptedEnvelope, parseEnvelope, rememberKey } from './crypto.js';
 
 const app = document.getElementById('app');
+let sentNotice;
 
 function keyField() {
     return `
@@ -80,15 +81,26 @@ async function renderInbox(params) {
     const q = params.get('q') || '';
     const from = params.get('from') || '';
 
-    const all = await api.inbox();
+    const sent = sentNotice;
+    sentNotice = undefined;
+    let all;
+    try {
+        all = await api.inbox();
+    } catch (error) {
+        if (!sent?.id || !currentUser()) throw error;
+        app.innerHTML = sendConfirmation(sent) + `<div class="alert alert-danger" role="alert">${escapeHtml(error.message)}</div>`;
+        return;
+    }
     const senders = [...new Set(all.map(m => m.sender))].sort();
     const messages = all.filter(m => (!from || m.sender === from)
         && (!q || m.sender.toLocaleLowerCase().includes(q.toLocaleLowerCase())));
 
     app.innerHTML = `
         <h1>Inbox van ${escapeHtml(user)}</h1>
+        ${sent?.id ? sendConfirmation(sent) : ''}
         <p>
             <a href="#/nieuw" class="btn btn-primary">Nieuw bericht</a>
+            <a href="#/verwijderen" class="btn btn-outline-secondary">Verwijderen op ID</a>
             <button id="export" class="btn btn-outline-secondary">Exporteer als JSON</button>
         </p>
         <form id="filter" class="mb-3">
@@ -141,13 +153,17 @@ async function renderInbox(params) {
     });
 
     document.getElementById('export').addEventListener('click', async () => {
-        const data = await api.exportJson();
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = 'inbox.json';
-        link.click();
-        URL.revokeObjectURL(link.href);
+        try {
+            const data = await api.exportJson();
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'inbox.json';
+            link.click();
+            URL.revokeObjectURL(link.href);
+        } catch (error) {
+            showError(error);
+        }
     });
 }
 
@@ -175,7 +191,6 @@ async function renderMessage(id) {
         <p id="integrity-status" class="text-success" role="status"></p>
         <div class="card mb-3"><div class="card-body message-body" id="body"></div></div>
         <p>
-            <button id="delete" class="btn btn-outline-danger">Verwijderen</button>
             <a href="#/inbox" class="btn btn-link">Terug naar je inbox</a>
         </p>`;
 
@@ -219,13 +234,56 @@ async function renderMessage(id) {
             }
         });
     }
+}
 
-    document.getElementById('delete').addEventListener('click', async () => {
-        if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
-            await api.remove(id);
-            location.hash = '#/inbox';
+// ------------------------------------------------------------------ bericht verwijderen
+
+function renderDelete(params) {
+    app.innerHTML = `
+        <h1>Verwijder een verzonden bericht</h1>
+        <form id="delete-message">
+            <div class="form-group">
+                <label for="message-id">Bericht-ID</label>
+                <input id="message-id" class="form-control" type="number" min="1" max="2147483647" step="1"
+                       value="${escapeHtml(params.get('id') || '')}" required />
+            </div>
+            <button type="submit" class="btn btn-outline-danger">Verwijderen</button>
+            <a href="#/inbox" class="btn btn-link">Naar je inbox</a>
+            <p id="delete-status" role="status"></p>
+        </form>`;
+
+    const form = document.getElementById('delete-message');
+    const status = document.getElementById('delete-status');
+    const input = document.getElementById('message-id');
+    const button = form.querySelector('button[type="submit"]');
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (button.disabled || !confirm(`Bericht ${input.valueAsNumber} verwijderen?`)) return;
+        button.disabled = true;
+        status.textContent = '';
+        try {
+            const result = await api.remove(input.valueAsNumber);
+            status.textContent = result?.status === 'pending'
+                ? 'Het bericht is afgeschermd. De verwijdering wordt verder verwerkt.'
+                : 'Bericht verwijderd.';
+            input.value = '';
+        } catch (error) {
+            status.textContent = error.status === 404
+                ? 'Geen bericht gevonden dat je kunt verwijderen.'
+                : error.message;
+        } finally {
+            button.disabled = false;
         }
     });
+}
+
+function sendConfirmation(sent) {
+    return `<p role="status">
+        ${sent.status === 'pending' ? 'Verzending in verwerking.' : 'Bericht verstuurd.'}
+        Bericht-ID <strong>${escapeHtml(sent.id)}</strong>.
+        <a href="#/verwijderen?id=${encodeURIComponent(sent.id)}">Verwijder dit bericht</a>
+    </p>`;
 }
 
 // ------------------------------------------------------------------ bericht versturen
@@ -290,9 +348,12 @@ async function renderNew() {
             keyInput.value = '';
             hmacInput.value = '';
             if (!form.isConnected) return;
-            await api.send({ recipient, ...encrypted });
+            const sent = await api.send({ recipient, ...encrypted });
             bodyInput.value = '';
-            if (form.isConnected) location.hash = '#/inbox';
+            if (form.isConnected) {
+                sentNotice = sent;
+                location.hash = '#/inbox';
+            }
         } catch (error) {
             errorOutput.textContent = error.message + ' Als een verzendpoging is gestart, gebruik dan een nieuwe sleutel.';
         } finally {
@@ -341,6 +402,9 @@ async function route() {
         }
         if (path === '/nieuw') {
             return await renderNew();
+        }
+        if (path === '/verwijderen') {
+            return renderDelete(params);
         }
         const match = path.match(/^\/bericht\/(\d+)$/);
         if (match) {

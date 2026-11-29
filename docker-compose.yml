@@ -1,3 +1,9 @@
+x-openfga-datastore: &openfga-datastore
+  OPENFGA_DATASTORE_ENGINE: postgres
+  OPENFGA_DATASTORE_URI: "postgres://openfga-db:5432/openfga?sslmode=disable"
+  OPENFGA_DATASTORE_USERNAME: openfga
+  OPENFGA_DATASTORE_PASSWORD: "${FGA_DB_PASSWORD:?Set FGA_DB_PASSWORD in .env}"
+
 services:
   app:
     build: ./app
@@ -9,15 +15,87 @@ services:
       Oidc__ProxyHost: bunkerweb
       Oidc__ProxyPort: "8443"
       Oidc__Directory: /run/identity/users.json
+      OpenFga__Url: http://openfga:8080
+      OpenFga__Configuration: /run/openfga/config.json
     volumes:
       - keycloak-config:/run/identity:ro
+      - openfga-config:/run/openfga:ro
     depends_on:
       db:
         condition: service_healthy
+      openfga-init:
+        condition: service_completed_successfully
     networks:
       - backend
       - database
+      - openfga-api
     restart: unless-stopped
+
+  openfga-db:
+    image: postgres:17.12
+    environment:
+      POSTGRES_DB: openfga
+      POSTGRES_USER: openfga
+      POSTGRES_PASSWORD: "${FGA_DB_PASSWORD:?Set FGA_DB_PASSWORD in .env}"
+    volumes:
+      - openfga-dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "openfga", "-d", "openfga", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - openfga-database
+    restart: unless-stopped
+
+  openfga-migrate:
+    image: openfga/openfga:v1.22.1
+    command: ["migrate"]
+    environment: *openfga-datastore
+    depends_on:
+      openfga-db:
+        condition: service_healthy
+    networks:
+      - openfga-database
+
+  openfga:
+    image: openfga/openfga:v1.22.1
+    command: ["run"]
+    environment:
+      <<: *openfga-datastore
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_REQUEST_TIMEOUT: 3s
+      OPENFGA_CONTEXT_PROPAGATION_TO_DATASTORE: "true"
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:8081"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - openfga-database
+      - openfga-api
+    restart: unless-stopped
+
+  openfga-init:
+    image: python:3.13.11-alpine3.23
+    entrypoint: ["python", "/setup/init.py"]
+    command: []
+    environment:
+      APP_ORIGIN: "${APP_ORIGIN:?Set APP_ORIGIN in .env}"
+      OPENFGA_URL: http://openfga:8080
+    depends_on:
+      openfga:
+        condition: service_healthy
+    volumes:
+      - ./infra/openfga:/setup:ro
+      - openfga-config:/state
+      - keycloak-config:/run/identity:ro
+    networks:
+      - openfga-api
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     command: ["start"]
@@ -181,6 +259,8 @@ volumes:
   bw-ui-data:
   keycloak-dbdata:
   keycloak-config:
+  openfga-dbdata:
+  openfga-config:
 networks:
   bw-control:
     ipam:
@@ -191,4 +271,8 @@ networks:
   database:
     internal: true
   keycloak-database:
+    internal: true
+  openfga-api:
+    internal: true
+  openfga-database:
     internal: true

@@ -3,6 +3,14 @@ using System.Text.Json.Serialization;
 
 namespace Unbreakable.Models;
 
+internal enum AuthorizationState
+{
+    Unmapped = 0,
+    PendingCreate = 1,
+    Ready = 2,
+    PendingDelete = 3
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class Message
 {
@@ -28,6 +36,14 @@ public class Message
 
     [StringLength(2048)]
     public string IdentityIssuer { get; set; }
+
+    [JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    internal AuthorizationState AuthorizationState { get; set; }
+
+    [JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    internal DateTime? AuthorizationRetryAt { get; set; }
 
     [Required]
     [StringLength(100)]

@@ -2,18 +2,11 @@
 
 Starter app voor het vak Cyber Security Advanced aan AP Hogeschool.
 
-Unbreakable is een kleine berichtenapp met een vanilla JavaScript SPA, een .NET 10 API en PostgreSQL. Aanmelden gebeurt via Keycloak. Berichten worden in de browser versleuteld en op integriteit gecontroleerd.
+Unbreakable is een kleine berichtenapp met een vanilla JavaScript SPA, een .NET 10 API en PostgreSQL. Aanmelden gebeurt via Keycloak. OpenFGA beslist wie een bericht mag lezen of verwijderen. Berichten worden in de browser versleuteld en op integriteit gecontroleerd.
 
 > **Let op:** deze app bevat bewust zwakke plekken. Gebruik ze enkel in je eigen labomgeving en nooit met echte gegevens.
 
 ## Starten
-
-Deze wijziging rondt **Keycloak-authenticatie** af. OpenFGA is op verzoek een
-aparte vervolgstap: individuele lees- en verwijderroutes hebben voorlopig alleen
-JWT-authenticatie, nog geen controle op berichtrelaties. Iedere aangemelde gebruiker
-kan dus een gemigreerd of nieuw bericht via zijn ID ophalen/verwijderen. De bestaande
-inboxselectie op ontvanger blijft voorlopig in de API staan. Gebruik alleen testdata;
-de volledige autorisatiecriteria uit AGENTS.md zijn hiermee nog niet afgerond.
 
 Benodigd: Docker met Compose **2.24.4+** (voor `!override`), Python 3 voor migratie,
 en OpenSSL voor lokale HTTPS. Gebruik bij een bestaande installatie de bestaande
@@ -30,8 +23,8 @@ APP_HTTPS_PORT=8443
 COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml
 ```
 
-Vul ook de wachtwoorden uit `.env.example` in, inclusief drie verschillende
-`KC_TEST_*_PASSWORD`-waarden. Bewaar `.env` en alle `.local/`-bestanden buiten Git.
+Vul de wachtwoorden uit `.env.example` in, inclusief `FGA_DB_PASSWORD`
+en drie verschillende `KC_TEST_*_PASSWORD`-waarden. Bewaar `.env` en alle `.local/`-bestanden buiten Git.
 De lokale override publiceert alleen HTTPS op `127.0.0.1:8443` voor de app; de
 beheerpoorten 7000 en 7080 blijven eveneens beperkt tot localhost. Controleer
 vooraf vrije poorten met `ss -lnt`; kies zo nodig een andere `APP_HTTPS_PORT`
@@ -43,6 +36,12 @@ docker compose config --quiet
 docker compose up -d --build --wait --wait-timeout 300 app keycloak bunkerweb bw-scheduler bw-ui
 docker compose run --rm keycloak-init
 ```
+
+Compose start de OpenFGA-database, voert de databasemigratie uit en initialiseert
+de store en het model voordat de API start. Bij het omzetten van een bestaande
+installatie kun je eerst de oude API stoppen met `docker compose stop app` en de
+bestaande database back-uppen met de opdracht onder de migratie-instructies.
+De bijgewerkte API synchroniseert eerder gemapte berichten zodra zij start.
 
 Vertrouw `.local/tls/ca.crt` als lokale CA in de browser voordat je
 **https://localhost:8443/** opent. Alleen deze publieke CA-certificaatfile wordt
@@ -65,11 +64,10 @@ curl --fail --cacert .local/tls/ca.crt https://localhost:8443/health
 docker compose ps --all
 ```
 
-Stoppen: `docker compose down`. Herstarten: `docker compose restart`.
-Gebruik **geen `down -v`**: `dbdata`, `keycloak-dbdata`, `keycloak-config`,
-`bw-storage` en `bw-ui-data` moeten behouden blijven. Na configuratiewijzigingen
-gebruik je `docker compose up -d --build` en voer je zo nodig `keycloak-init` opnieuw
-uit. Initialisatie is herhaalbaar en behoudt gebruikers-ID's en bestaande wachtwoorden.
+Stop met `docker compose down` en gebruik voor een volledige herstart opnieuw
+de startopdrachten hierboven. Gebruik geen `down -v` zodat de volumes voor de
+berichten, Keycloak, OpenFGA en BunkerWeb behouden blijven. De initializers
+hergebruiken bestaande gebruikers-ID’s, store-ID en model-ID.
 
 ## BunkerWeb-beheerinterface
 
@@ -161,9 +159,8 @@ docker compose exec -T app cat /run/identity/users.json
 De uitvoer bevat alleen issuer, namen en IDs. `keycloak-config` bewaart deze
 gebruikersdirectory; de API leest hem alleen. Voeg gebruikers toe of wijzig ze in
 Keycloak en voer de initializer opnieuw uit om de ontvangerslijst bij te werken.
-Die directory is geen autorisatiebron. Een naam wordt nooit als bewijs van
-identiteit of als toekomstige OpenFGA-relatie-ID gebruikt. IDs zijn specifiek voor
-**deze realm/issuer**; gebruik later `user:<sub>` in OpenFGA.
+De API gebruikt deze directory voor de ontvangerslijst. De `sub` is specifiek
+voor **deze realm/issuer** en wordt in OpenFGA gebruikt als `user:<sub>`.
 
 De SPA bewaart tokens alleen in geheugen, gebruikt uitsluitend het access token
 in de Bearer-header en ververst vóór API-aanvragen. Er is geen vrije gebruikerskeuze
@@ -243,10 +240,10 @@ Onopgeloste berichten blijven afgeschermd. De update is transactioneel en
 herhaalbaar; bestaande mappings worden niet overschreven. `Sender` en `Recipient`
 blijven de oorspronkelijke, onveranderlijke namen omdat de mod37-HMAC ook deze
 waarden omvat. Nieuwe berichten gebruiken de tokennaam en de gekozen directorynaam
-als dit cryptografische contextveld; routing gebruikt uitsluitend `SenderSub` en
-`RecipientSub`. Accounts hernoemen verandert de opgeslagen HMAC-context niet.
-OpenFGA-tuples en synchronisatie worden pas in de volgende taak toegevoegd; deze
-migratie kent nog geen centrale berichtrechten toe.
+als cryptografische context. De migratie zet volledig gemapte berichten in dezelfde
+wachtrij als nieuwe berichten. De API geeft ze vrij zodra beide OpenFGA-tuples
+bevestigd zijn. Al eerder gemapte berichten voor de huidige issuer worden bij
+opstarten automatisch in die wachtrij gezet.
 
 ### Officiële documentatie
 
@@ -258,12 +255,126 @@ migratie kent nog geen centrale berichtrechten toe.
 - [ASP.NET Core JWT bearer authentication](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/configure-jwt-bearer-authentication?view=aspnetcore-10.0)
 - [BunkerWeb 1.6.16 configuratiebron](https://github.com/bunkerity/bunkerweb/tree/v1.6.16/src/common/core)
 
+
+## OpenFGA-configuratie en controle
+
+| Instelling | Waarde |
+|---|---|
+| Server en datastore | `openfga/openfga:v1.22.1` en `postgres:17.12` |
+| Intern API-adres | `http://openfga:8080` |
+| Store | `unbreakable` |
+| Autorisatiemodel | `infra/openfga/model.json`, schema 1.1 |
+| Store-ID en authorization-model-ID | `/run/openfga/config.json` in de API-container |
+| Persistente volumes | `openfga-dbdata` voor model en tuples, `openfga-config` voor de IDs |
+
+De OpenFGA-database gebruikt de afzonderlijke gebruiker `openfga` en
+`FGA_DB_PASSWORD`. De database, OpenFGA-API en playground hebben geen gepubliceerde
+hostpoorten. De Compose-job beheert de store op het interne netwerk. De API gebruikt
+de vastgelegde store en modelversie bij iedere beslissing en wijziging. Hergebruik
+bij een bestaande installatie de database en het configuratievolume samen.
+Na een modelwijziging kan de initializer een nieuwe modelversie vastleggen.
+Herstart de API daarna zodat zij die versie inlaadt.
+
+```bash
+docker compose run --rm openfga-init
+docker compose exec -T app cat /run/openfga/config.json
+docker compose logs --tail=40 openfga-migrate openfga-init openfga
+```
+
+Voor de voorbeeldtuples heb je de drie gebruikers uit `keycloak-init` nodig.
+`message:example` is een afzonderlijk OpenFGA-object zonder PostgreSQL-bericht.
+`message:example-other` heeft geen relaties. De acties hieronder tonen de tuples
+en beslissingen rechtstreeks in OpenFGA.
+
+```bash
+docker compose run --rm openfga-init examples
+docker compose run --rm openfga-init tuples example
+docker compose run --rm openfga-init check anna can_read example
+docker compose run --rm openfga-init check anna can_delete example
+docker compose run --rm openfga-init check bram can_read example
+docker compose run --rm openfga-init check bram can_delete example
+docker compose run --rm openfga-init check chris can_read example
+docker compose run --rm openfga-init check chris can_delete example
+docker compose run --rm openfga-init check anna can_delete example-other
+```
+
+| Gebruiker | `can_read` op `example` | `can_delete` op `example` |
+|---|---|---|
+| Anna | nee | ja |
+| Bram | ja | nee |
+| Chris | nee | nee |
+
+### Berichttoegang via de API controleren
+
+Meld de drie testgebruikers aan in afzonderlijke browserprofielen. Verstuur als Anna
+een synthetisch bericht naar Bram en noteer het getoonde bericht-ID. Haal per
+gebruiker de access token uit de Bearer-header van een recente app-aanvraag in
+DevTools. Gebruik onderstaande verborgen invoer voor lokale curl-aanvragen.
+Wacht tussen verzoeken om binnen de BunkerWeb-limieten te blijven en vernieuw
+verlopen tokens via de SPA voordat je verdergaat.
+
+```bash
+read -rsp 'Access token Anna: ' ANNA; echo
+read -rsp 'Access token Bram: ' BRAM; echo
+read -rsp 'Access token Chris: ' CHRIS; echo
+read -rp 'Bericht-ID: ' MESSAGE_ID
+api() {
+    local token="$1"
+    shift
+    printf 'header = "Authorization: Bearer %s"\n' "$token" |
+        curl --silent --show-error --cacert .local/tls/ca.crt --config - \
+             --write-out '\nHTTP %{http_code}\n' "$@"
+}
+base=https://localhost:8443/api/messages
+api "$BRAM" "$base/$MESSAGE_ID"
+api "$ANNA" "$base/$MESSAGE_ID"
+api "$CHRIS" "$base/$MESSAGE_ID"
+api "$BRAM" "$base"
+api "$BRAM" "$base?from=anna&q=ann"
+api "$BRAM" "$base/export"
+api "$CHRIS" "$base"
+api "$CHRIS" "$base?from=anna&q=ann"
+api "$CHRIS" "$base/export"
+api "$BRAM" -X DELETE "$base/$MESSAGE_ID"
+api "$CHRIS" -X DELETE "$base/$MESSAGE_ID"
+docker compose run --rm openfga-init tuples "$MESSAGE_ID"
+api "$ANNA" -X DELETE "$base/$MESSAGE_ID"
+docker compose run --rm openfga-init tuples "$MESSAGE_ID"
+unset ANNA BRAM CHRIS
+```
+
+Bram krijgt `200` bij het ophalen. Het bericht komt alleen bij hem in de inbox,
+zoekresultaten en export voor. Anna en Chris krijgen `404` bij individueel lezen.
+Bram en Chris krijgen `404` bij verwijderen. Anna krijgt `204` zodra het bericht
+en de twee tuples verwijderd zijn, of `202` zolang de tuple-opruiming nog loopt.
+
+### Uitval, herstel en persistentie
+
+- Laat een testbericht met twee tuples staan en voer `docker compose stop openfga`
+  uit. Lezen, inbox, zoeken, export en verwijderen geven bij een benodigde
+  PDP-beslissing `503` zonder berichtgegevens. Versturen kan `202` opleveren.
+  Het nieuwe bericht blijft afgeschermd. Voer `docker compose start openfga` uit.
+  Na herstel verwerkt de API de wachtende wijzigingen vanzelf.
+- Simuleer een ontvangen FGA-write waarvan de bevestiging in PostgreSQL verloren
+  ging. Zet uitsluitend bij een synthetisch bericht met twee bestaande tuples
+  `"AuthorizationState" = 1` en `"AuthorizationRetryAt" = now() + interval '30 seconds'`
+  in `"Messages"` voor het gekozen ID. De ontvanger krijgt tijdelijk `404`.
+  Na de geplande herhaling wordt het bericht weer leesbaar en toont `tuples <id>`
+  nog steeds precies twee relaties.
+- Noteer de Keycloak-gebruikers-IDs, store-ID, model-ID en voorbeeldtuples. Stop en
+  start de stack zoals hierboven. Herhaal discovery, aanmelden, het OpenFGA-commando
+  `tuples example` en een beslissingscontrole. De IDs en tuples blijven behouden.
+
+[OpenFGA met Docker](https://openfga.dev/docs/getting-started/setup-openfga/docker) ·
+[OpenFGA-relaties schrijven](https://openfga.dev/blog/ignore-duplicate-writes-announcement)
+
 ## Opbouw
 
 De app bestaat uit twee delen in één container: een single page app (SPA) die in je browser draait, en een API op de server. De SPA praat met de API in JSON. Open de developer tools van je browser (tabblad Network) om te zien wat er over en weer gaat.
 
 ```
-docker-compose.yml          de app en een PostgreSQL databank
+docker-compose.yml          app, reverse proxy, Keycloak en OpenFGA met datastores
+infra/openfga/              model, voorbeeldtuples en initializer
 app/
   Program.cs                de API, en opstarten van de databank
   Models/Message.cs         een bericht
@@ -284,13 +395,22 @@ docs/threat-model.md        basis threat model van de starter app
 | GET | `/oidc/config` | publieke issuer/clientconfiguratie |
 | GET | `/api/me` | gevalideerde sub, naam en issuer |
 | GET | `/api/users` | ontvangers met sub en weergavenaam |
-| GET | `/api/messages` | je inbox, optioneel `?from=<naam>` |
-| GET | `/api/messages/{id}` | één bericht |
-| POST | `/api/messages` | bericht versturen |
-| DELETE | `/api/messages/{id}` | bericht verwijderen |
+| GET | `/api/messages` | leesbare berichten, optioneel `from` (exacte naam) of `q` (deel van de naam) |
+| GET | `/api/messages/{id}` | lees één bericht met `can_read` |
+| POST | `/api/messages` | bericht versturen, antwoord bevat het bericht-ID |
+| DELETE | `/api/messages/{id}` | verwijder één bericht met `can_delete` |
 | GET | `/api/messages/export` | je inbox als JSON |
 
 Alle `/api`-routes vereisen `Authorization: Bearer <access_token>`. `X-User` wordt genegeerd. POST accepteert een ontvanger-`sub`; een optioneel oud `sender`-veld wordt genegeerd en onbekende velden worden geweigerd.
+
+Inbox, zoeken en export bevatten alleen berichten waarvoor OpenFGA `can_read`
+toestaat. `404` betekent dat een individueel bericht ontbreekt of dat toegang
+is geweigerd. `503` betekent dat de API geen beslissing kon verkrijgen.
+`POST` retourneert `201` zodra beide tuples bevestigd zijn, of `202` met
+`status: "pending"` als synchronisatie verderloopt. Verwijderen maakt het
+bericht eerst onbereikbaar en ruimt daarna de twee tuples en de berichtrij op.
+De SPA toont na het versturen het bericht-ID. Je kunt een verzonden bericht
+later via **Verwijderen op ID** in de inbox verwijderen.
 
 ### Bestaande versleuteling en integriteitscontrole
 
