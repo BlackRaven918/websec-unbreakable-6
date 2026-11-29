@@ -3,14 +3,13 @@ using Newtonsoft.Json;
 using System.Text.RegularExpressions;
 using Unbreakable.Data;
 using Unbreakable.Models;
+using Unbreakable.Auth;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddOidcAuthentication();
 
 builder.Services.AddDbContext<UnbreakableContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Unbreakable")));
-
-builder.Services.AddCors(options =>
-    options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
 
@@ -26,6 +25,17 @@ using (var scope = app.Services.CreateScope())
         try
         {
             context.Database.EnsureCreated();
+            // Additive migration; do not rewrite legacy names or ciphertext/HMAC.
+            using var transaction = context.Database.BeginTransaction();
+            context.Database.ExecuteSqlRaw("SELECT pg_advisory_xact_lock(471104)");
+            context.Database.ExecuteSqlRaw("""
+                ALTER TABLE "Messages" ADD COLUMN IF NOT EXISTS "SenderSub" varchar(255) NULL;
+                ALTER TABLE "Messages" ADD COLUMN IF NOT EXISTS "RecipientSub" varchar(255) NULL;
+                ALTER TABLE "Messages" ADD COLUMN IF NOT EXISTS "IdentityIssuer" varchar(2048) NULL;
+                ALTER TABLE "Messages" ALTER COLUMN "Sender" TYPE varchar(255);
+                ALTER TABLE "Messages" ALTER COLUMN "Recipient" TYPE varchar(255);
+                """);
+            transaction.Commit();
             break;
         }
         catch (Exception ex) when (attempt < 30)
@@ -36,24 +46,43 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-app.UseDeveloperExceptionPage();
-app.UseCors();
+app.UseExceptionHandler(error => error.Run(async context =>
+{
+    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+    await context.Response.WriteAsJsonAsync(new { error = "Dienst tijdelijk niet beschikbaar." });
+}));
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    if (context.Request.Path.StartsWithSegments("/api") || context.Request.Path == "/oidc/config")
+        context.Response.Headers.CacheControl = "no-store";
+    await next();
+});
+app.UseAuthentication();
+app.UseAuthorization();
 
 // De SPA: index.html, JavaScript en CSS uit wwwroot.
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/health", () => "ok");
-
-// De API. Wie je bent, staat voorlopig in de header X-User.
-var api = app.MapGroup("/api");
-
-api.MapGet("/users", async (UnbreakableContext db) =>
+app.MapGet("/oidc/config", (IConfiguration configuration) => Results.Ok(new
 {
-    var senders = await db.Messages.Select(m => m.Sender).Distinct().ToListAsync();
-    var recipients = await db.Messages.Select(m => m.Recipient).Distinct().ToListAsync();
-    return Results.Ok(senders.Union(recipients).OrderBy(name => name).ToList());
-});
+    issuer = configuration["Oidc:Issuer"],
+    clientId = configuration["Oidc:ClientId"] ?? "unbreakable-spa"
+}));
+
+// Authentication is enforced on every API route. OpenFGA authorization is separate work.
+var api = app.MapGroup("/api").RequireAuthorization();
+api.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) => Results.Ok(new
+{
+    sub = user.FindFirst("sub")!.Value,
+    name = user.FindFirst("preferred_username")?.Value ?? user.FindFirst("sub")!.Value,
+    issuer = user.FindFirst("iss")!.Value
+}));
+
+api.MapGet("/users", async (IdentityDirectory directory, CancellationToken cancellationToken) =>
+    Results.Ok(await directory.ReadAsync(cancellationToken)));
 
 api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
 {
@@ -63,7 +92,8 @@ api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
         return Results.Unauthorized();
     }
 
-    var inbox = db.Messages.Where(m => m.Recipient == user);
+    var issuer = request.HttpContext.User.FindFirst("iss")!.Value;
+    var inbox = db.Messages.Where(m => m.IdentityIssuer == issuer && m.SenderSub != null && m.RecipientSub == user);
 
     var from = request.Query["from"].ToString();
     if (!string.IsNullOrEmpty(from))
@@ -83,30 +113,35 @@ api.MapGet("/messages/export", async (HttpRequest request, UnbreakableContext db
     }
 
     var messages = await db.Messages
-        .Where(m => m.Recipient == user)
+        .Where(m => m.IdentityIssuer == request.HttpContext.User.FindFirst("iss")!.Value
+            && m.SenderSub != null && m.RecipientSub == user)
         .OrderBy(m => m.SentAt)
         .ToListAsync();
 
     return Results.Text(JsonConvert.SerializeObject(messages, Formatting.Indented), "application/json");
 });
 
-api.MapGet("/messages/{id:int}", async (int id, UnbreakableContext db) =>
+api.MapGet("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db) =>
 {
-    var message = await db.Messages.FindAsync(id);
+    var issuer = request.HttpContext.User.FindFirst("iss")!.Value;
+    var message = await db.Messages.FirstOrDefaultAsync(m => m.Id == id && m.IdentityIssuer == issuer
+        && m.SenderSub != null && m.RecipientSub != null);
     return message == null ? Results.NotFound() : Results.Ok(message);
 });
 
-api.MapPost("/messages", async (Message message, HttpRequest request, UnbreakableContext db) =>
+api.MapPost("/messages", async (SendMessage message, HttpRequest request, UnbreakableContext db, IdentityDirectory directory) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
     {
         return Results.Unauthorized();
     }
-    if (user.Length < 2 || user.Length > 40 || string.IsNullOrWhiteSpace(message.Recipient)
-        || message.Recipient.Length < 2 || message.Recipient.Length > 40)
+    var users = await directory.ReadAsync(request.HttpContext.RequestAborted);
+    var recipient = users.SingleOrDefault(u => u.Sub == message.Recipient);
+    var senderName = request.HttpContext.User.FindFirst("preferred_username")?.Value ?? user;
+    if (recipient == null || senderName.Length > 255 || recipient.Name.Length > 255)
     {
-        return Results.BadRequest("Afzender en ontvanger moeten 2 tot 40 tekens bevatten.");
+        return Results.BadRequest("Kies een geldige ontvanger uit de gebruikerslijst.");
     }
     // Controleer uitsluitend het formaat; de server heeft nooit de sleutel.
     if (message.Subject != "MOD37:1" || message.Body == null || message.Body.Length > 2000
@@ -115,19 +150,24 @@ api.MapPost("/messages", async (Message message, HttpRequest request, Unbreakabl
         return Results.BadRequest("Alleen mod37-berichten met lijnnummer en HMAC-SHA-256 worden opgeslagen.");
     }
 
-    message.Sender = user;
-    message.Id = 0;
-    message.SentAt = DateTime.UtcNow;
-
-    db.Messages.Add(message);
+    var stored = new Message
+    {
+        Sender = senderName, Recipient = recipient.Name,
+        SenderSub = user, RecipientSub = recipient.Sub,
+        IdentityIssuer = request.HttpContext.User.FindFirst("iss")!.Value,
+        Subject = message.Subject, Body = message.Body, SentAt = DateTime.UtcNow
+    };
+    db.Messages.Add(stored);
     await db.SaveChangesAsync();
 
-    return Results.Created($"/api/messages/{message.Id}", message);
+    return Results.Created($"/api/messages/{stored.Id}", stored);
 });
 
-api.MapDelete("/messages/{id:int}", async (int id, UnbreakableContext db) =>
+api.MapDelete("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db) =>
 {
-    var message = await db.Messages.FindAsync(id);
+    var issuer = request.HttpContext.User.FindFirst("iss")!.Value;
+    var message = await db.Messages.FirstOrDefaultAsync(m => m.Id == id && m.IdentityIssuer == issuer
+        && m.SenderSub != null && m.RecipientSub != null);
     if (message == null)
     {
         return Results.NotFound();
@@ -142,5 +182,10 @@ app.Run();
 
 static string CurrentUser(HttpRequest request)
 {
-    return request.Headers["X-User"].ToString();
+    return request.HttpContext.User.FindFirst("sub")?.Value;
 }
+
+// Ignore an optional legacy Sender field; identity always comes from the token.
+// Unknown fields (including key material) are rejected.
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+public record SendMessage(string Recipient, string Subject, string Body, string Sender = null);

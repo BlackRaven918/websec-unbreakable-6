@@ -2,21 +2,34 @@ services:
   app:
     build: ./app
     environment:
-      ConnectionStrings__Unbreakable: "Host=db;Port=5432;GSS Encryption Mode=Disable;Database=unbreakable;Username=unbreakable;Password=Unbr3akable!2026"
+      ConnectionStrings__Unbreakable: "Host=db;Port=5432;GSS Encryption Mode=Disable;Database=unbreakable;Username=unbreakable;Password=${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}"
+      Oidc__Issuer: "${APP_ORIGIN:?Set APP_ORIGIN in .env}/auth/realms/unbreakable"
+      Oidc__Audience: unbreakable-api
+      Oidc__ClientId: unbreakable-spa
+      Oidc__ProxyHost: bunkerweb
+      Oidc__ProxyPort: "8443"
+      Oidc__Directory: /run/identity/users.json
+    volumes:
+      - keycloak-config:/run/identity:ro
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     networks:
       - backend
       - database
     restart: unless-stopped
-
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
-    command: ["start-dev"]
+    command: ["start"]
     ports:
       - "127.0.0.1:7080:8080"
     environment:
-      KC_HOSTNAME: "http://localhost:7080"
+      KC_HOSTNAME: "${APP_ORIGIN:?Set APP_ORIGIN in .env}/auth"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: 10.20.30.0/24
       KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_ADMIN_USERNAME:-admin}"
       KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_ADMIN_PASSWORD:?Set KC_ADMIN_PASSWORD in .env}"
       KC_DB: postgres
@@ -25,6 +38,12 @@ services:
       KC_DB_PASSWORD: "${KC_DB_PASSWORD:?Set KC_DB_PASSWORD in .env}"
       KC_HEALTH_ENABLED: "true"
       KC_LOG_LEVEL: info
+    healthcheck:
+      test: ["CMD", "bash", "-c", "{ printf 'HEAD /health/ready HTTP/1.0\\r\\n\\r\\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/127.0.0.1/9000"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
     depends_on:
       keycloak-db:
         condition: service_healthy
@@ -32,6 +51,27 @@ services:
       - bw-control
       - keycloak-database
     restart: unless-stopped
+
+  keycloak-init:
+    image: python:3.13.11-alpine3.23
+    profiles: [setup]
+    command: ["python", "/setup/init.py"]
+    environment:
+      APP_ORIGIN: "${APP_ORIGIN:?Set APP_ORIGIN in .env}"
+      KEYCLOAK_INTERNAL: http://keycloak:8080/auth
+      KC_ADMIN_USERNAME: "${KC_ADMIN_USERNAME:-admin}"
+      KC_ADMIN_PASSWORD: "${KC_ADMIN_PASSWORD:?Set KC_ADMIN_PASSWORD in .env}"
+      KC_TEST_ANNA_PASSWORD: "${KC_TEST_ANNA_PASSWORD:?Set KC_TEST_ANNA_PASSWORD in .env}"
+      KC_TEST_BRAM_PASSWORD: "${KC_TEST_BRAM_PASSWORD:?Set KC_TEST_BRAM_PASSWORD in .env}"
+      KC_TEST_CHRIS_PASSWORD: "${KC_TEST_CHRIS_PASSWORD:?Set KC_TEST_CHRIS_PASSWORD in .env}"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    volumes:
+      - ./infra/keycloak:/setup:ro
+      - keycloak-config:/state
+    networks:
+      - bw-control
 
   keycloak-db:
     image: postgres:17
@@ -55,7 +95,12 @@ services:
     environment:
       POSTGRES_DB: unbreakable
       POSTGRES_USER: unbreakable
-      POSTGRES_PASSWORD: Unbr3akable!2026
+      POSTGRES_PASSWORD: "${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U unbreakable -d unbreakable"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     networks:
       - database
     volumes:
@@ -77,7 +122,14 @@ services:
     image: bunkerity/bunkerweb-scheduler:1.6.16
     depends_on:
       - bunkerweb
+    # Keep the image's readiness command; first-start jobs may wait on DNS.
+    healthcheck:
+      start_period: 180s
+      interval: 10s
+      timeout: 10s
+      retries: 12
     environment:
+      DATABASE_URI: "sqlite:////var/lib/bunkerweb/db.sqlite3"
       API_WHITELIST_IP: "127.0.0.0/8 10.20.30.0/24"
       BUNKERWEB_INSTANCES: "bunkerweb"
       SERVER_NAME: "${APP_DOMAIN:?Set APP_DOMAIN in .env}"
@@ -86,6 +138,12 @@ services:
       USE_REVERSE_PROXY: "yes"
       REVERSE_PROXY_URL: "/"
       REVERSE_PROXY_HOST: "http://app:8080"
+      REVERSE_PROXY_URL_2: /auth/
+      REVERSE_PROXY_HOST_2: "http://keycloak:8080"
+      REVERSE_PROXY_HEADERS_2: "X-Forwarded-Proto https;X-Forwarded-Host ${APP_DOMAIN};X-Forwarded-Port ${APP_HTTPS_PORT:-443}"
+      REVERSE_PROXY_INTERCEPT_ERRORS: "no"
+      ALLOWED_METHODS: "GET|POST|HEAD|DELETE|OPTIONS"
+      REFERRER_POLICY: no-referrer
 
       AUTO_LETS_ENCRYPT: "yes"
       EMAIL_LETS_ENCRYPT: "${LE_EMAIL:?Set LE_EMAIL in .env}"
@@ -93,13 +151,36 @@ services:
       REDIRECT_HTTP_TO_HTTPS: "yes"
     volumes:
       - bw-storage:/data
+      - ./infra/bunkerweb/modsec/private-auth-audit.conf:/etc/bunkerweb/configs/modsec/private-auth-audit.conf:ro
+    networks:
+      - bw-control
+    restart: unless-stopped
+
+  bw-ui:
+    image: bunkerity/bunkerweb-ui:1.6.16
+    ports:
+      - "127.0.0.1:7000:7000"
+    depends_on:
+      bw-scheduler:
+        condition: service_healthy
+    environment:
+      # Reuse the scheduler's database without replacing its existing volume.
+      DATABASE_URI: "sqlite:////scheduler-data/lib/db.sqlite3"
+      ADMIN_USERNAME: "${BW_ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${BW_ADMIN_PASSWORD:?Set BW_ADMIN_PASSWORD in .env}"
+      ENABLE_HEALTHCHECK: "yes"
+    volumes:
+      - bw-storage:/scheduler-data
+      - bw-ui-data:/data
     networks:
       - bw-control
     restart: unless-stopped
 volumes:
   dbdata:
   bw-storage:
+  bw-ui-data:
   keycloak-dbdata:
+  keycloak-config:
 networks:
   bw-control:
     ipam:

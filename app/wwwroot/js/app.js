@@ -1,6 +1,7 @@
 // De schermen van Unbreakable. Navigeren gebeurt met het deel na # in de URL.
 
-import { api, currentUser, setUser } from './api.js';
+import { api, currentUser } from './api.js';
+import { initAuth, login, logout } from './auth.js';
 import { encryptMessage, decryptMessage, isEncryptedEnvelope, parseEnvelope, rememberKey } from './crypto.js';
 
 const app = document.getElementById('app');
@@ -42,11 +43,16 @@ function formatDate(value) {
 function showWho() {
     const user = currentUser();
     document.getElementById('who').innerHTML = user
-        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#/">wisselen</a>)`
+        ? `Je bent <strong>${escapeHtml(user)}</strong> <button id="logout" class="btn btn-sm btn-outline-light">Afmelden</button>`
         : '';
+    document.getElementById('logout')?.addEventListener('click', () => logout().catch(showError));
 }
 
-// ------------------------------------------------------------------ naam kiezen
+function showError(error) {
+    app.innerHTML = `<div class="alert alert-danger" role="alert">${escapeHtml(error.message)}</div>`;
+}
+
+// ------------------------------------------------------------------ aanmelden
 
 function renderLogin() {
     const user = currentUser();
@@ -59,23 +65,12 @@ function renderLogin() {
             <div class="col-md-5">
                 ${user ? `<p>Je gebruikt Unbreakable als <strong>${escapeHtml(user)}</strong>.
                           <a href="#/inbox">Naar je inbox</a></p>
-                          <p>Iemand anders? Vul hieronder een andere naam in.</p>` : ''}
-                <form id="login">
-                    <div class="form-group">
-                        <label for="name">Wie ben je?</label>
-                        <input id="name" class="form-control" placeholder="bijvoorbeeld Anna"
-                               required minlength="2" maxlength="40" />
-                    </div>
-                    <button type="submit" class="btn btn-primary">Verder</button>
-                </form>
+                          ` : '<p>Meld je aan om berichten te versturen en je inbox te openen.</p>'}
+                ${user ? '' : '<button id="login" class="btn btn-primary">Aanmelden</button>'}
             </div>
         </div>`;
 
-    document.getElementById('login').addEventListener('submit', (event) => {
-        event.preventDefault();
-        setUser(document.getElementById('name').value.trim());
-        location.hash = '#/inbox';
-    });
+    document.getElementById('login')?.addEventListener('click', () => login().catch(showError));
 }
 
 // ------------------------------------------------------------------ inbox
@@ -246,11 +241,10 @@ async function renderNew() {
                 <form id="compose" autocomplete="off">
                     <div class="form-group">
                         <label for="recipient">Aan</label>
-                        <input id="recipient" class="form-control" list="known-users" autocomplete="off"
-                               required minlength="2" maxlength="40" />
-                        <datalist id="known-users">
-                            ${users.map(u => `<option value="${escapeHtml(u)}"></option>`).join('')}
-                        </datalist>
+                        <select id="recipient" class="form-control" required>
+                            <option value="">Kies een ontvanger</option>
+                            ${users.map(u => `<option value="${escapeHtml(u.sub)}">${escapeHtml(u.name)}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="form-group">
                         <label for="text">Bericht</label>
@@ -288,8 +282,9 @@ async function renderNew() {
         errorOutput.textContent = '';
         try {
             const recipient = recipientInput.value.trim();
-            if (recipient.length < 2 || recipient.length > 40) throw new Error('Vul een ontvanger van 2 tot 40 tekens in.');
-            const encrypted = await encryptMessage(bodyInput.value, keyInput.value, hmacInput.value, currentUser(), recipient);
+            const recipientUser = users.find(u => u.sub === recipient);
+            if (!recipientUser) throw new Error('Kies een ontvanger uit de lijst.');
+            const encrypted = await encryptMessage(bodyInput.value, keyInput.value, hmacInput.value, currentUser(), recipientUser.name);
             // Reserveer vóór de aanvraag: bij een netwerkfout kan het bericht toch aangekomen zijn.
             await rememberKey(keyInput.value, true);
             keyInput.value = '';
@@ -353,9 +348,21 @@ async function route() {
         }
         app.innerHTML = '<p>Deze pagina bestaat niet.</p>';
     } catch (error) {
+        if (!currentUser()) return renderSessionExpired();
         app.innerHTML = `<div class="alert alert-danger">Er liep iets mis: ${escapeHtml(error.message)}</div>`;
     }
 }
 
-window.addEventListener('hashchange', route);
-route();
+function renderSessionExpired() {
+    showWho();
+    renderLogin();
+    app.insertAdjacentHTML('afterbegin', '<div class="alert alert-warning" role="alert">Je sessie is verlopen. Meld je opnieuw aan.</div>');
+}
+window.addEventListener('sessionexpired', renderSessionExpired);
+try {
+    await initAuth();
+    window.addEventListener('hashchange', route);
+    await route();
+} catch (error) {
+    showError(new Error('Aanmelden is tijdelijk niet beschikbaar. Probeer de pagina opnieuw te laden.'));
+}

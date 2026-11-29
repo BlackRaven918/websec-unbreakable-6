@@ -9,14 +9,25 @@ public class Message
     public int Id { get; set; }
 
     [Required]
-    [StringLength(40, MinimumLength = 2)]
+    [StringLength(255, MinimumLength = 1)]
     [Display(Name = "Van")]
     public string Sender { get; set; }
 
     [Required]
-    [StringLength(40, MinimumLength = 2)]
+    [StringLength(255, MinimumLength = 1)]
     [Display(Name = "Aan")]
     public string Recipient { get; set; }
+
+    // Sender/Recipient stay immutable: existing HMACs include these display names.
+    // Relations use only the subject IDs, scoped to IdentityIssuer.
+    [StringLength(255)]
+    public string SenderSub { get; set; }
+
+    [StringLength(255)]
+    public string RecipientSub { get; set; }
+
+    [StringLength(2048)]
+    public string IdentityIssuer { get; set; }
 
     [Required]
     [StringLength(100)]

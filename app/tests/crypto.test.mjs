@@ -13,6 +13,15 @@ const {
 const newKey = () => Array.from({ length: 40 }, () => ALPHABET[randomInt(37)]).join('');
 const line = (number, key = newKey()) => `    ${number}\t${key}`;
 const HMAC_KEY = 'Hmac_sleutel_voor_de_test_0123456789';
+// Authentication itself is exercised against real Keycloak in test-auth.mjs.
+const authUrl = 'data:text/javascript;base64,' + Buffer.from(`
+    export const currentUser = () => globalThis.testIdentity || 'Anna';
+    export const accessToken = async () => 'test-access-token';
+    export const initAuth = async () => {};
+    export const expireSession = () => {};
+    export const login = async () => {};
+    export const logout = async () => {};
+`).toString('base64');
 
 test('mod37 with the example from the slides: HELLO + AI8OP = HMIZ3', () => {
     assert.equal(ALPHABET.length, 37);
@@ -79,7 +88,8 @@ test('local reuse history stores only fingerprints; decrypting remains repeatabl
 
 test('API sends only ciphertext and routing metadata, even with extra key/plaintext properties', async () => {
     const apiSource = (await readFile(new URL('../wwwroot/js/api.js', import.meta.url), 'utf8'))
-        .replace("'./crypto.js'", JSON.stringify(cryptoUrl));
+        .replace("'./crypto.js'", JSON.stringify(cryptoUrl))
+        .replaceAll("'./auth.js'", JSON.stringify(authUrl));
     const { api } = await import('data:text/javascript;base64,' + Buffer.from(apiSource).toString('base64'));
     globalThis.localStorage = { getItem: () => 'Anna' };
     const requests = [];
@@ -119,22 +129,24 @@ test('compose encrypts before sending; reading decrypts locally and renders plai
     globalThis.fetch = async (url, options) => {
         requests.push({ url, ...options });
         if (options.method === 'POST') saved = {
-            ...JSON.parse(options.body), id: 1, sender: 'Anna', sentAt: new Date().toISOString(),
+            ...JSON.parse(options.body), id: 1, sender: 'Anna', recipient: 'Bram', sentAt: new Date().toISOString(),
         };
         return {
             ok: true, headers: new Headers({ 'Content-Type': 'application/json' }),
-            json: async () => url === '/api/users' ? ['Anna', 'Bram'] : saved,
+            json: async () => url === '/api/users'
+                ? [{ sub: 'anna-sub', name: 'Anna' }, { sub: 'bram-sub', name: 'Bram' }] : saved,
         };
     };
     const apiSource = (await readFile(new URL('../wwwroot/js/api.js', import.meta.url), 'utf8'))
-        .replace("'./crypto.js'", JSON.stringify(cryptoUrl));
+        .replace("'./crypto.js'", JSON.stringify(cryptoUrl))
+        .replaceAll("'./auth.js'", JSON.stringify(authUrl));
     const apiUrl = 'data:text/javascript;base64,' + Buffer.from(apiSource).toString('base64');
     const appSource = (await readFile(new URL('../wwwroot/js/app.js', import.meta.url), 'utf8'))
         .replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./crypto.js'", JSON.stringify(cryptoUrl))
-        .replace(/\nroute\(\);\s*$/, '\nawait route();\nexport { route };');
+        .replaceAll("'./auth.js'", JSON.stringify(authUrl)) + '\nexport { route };';
     const { route } = await import('data:text/javascript;base64,' + Buffer.from(appSource).toString('base64'));
     const key = line(11);
-    element('recipient').value = 'Bram';
+    element('recipient').value = 'bram-sub';
     element('text').value = 'Tot morgen';
     element('message-key').value = key;
     element('hmac-key').value = HMAC_KEY;
@@ -146,7 +158,7 @@ test('compose encrypts before sending; reading decrypts locally and renders plai
     assert.ok(!JSON.stringify(requests).includes(key.trim().split('\t')[1]));
     assert.ok(!JSON.stringify(requests).includes('TOT_MORGEN'));
 
-    storage.set('unbreakable_user', 'Bram');
+    globalThis.testIdentity = 'Bram';
     location.hash = '#/bericht/1';
     await route();
     assert.equal(element('body').textContent, saved.body);
@@ -161,7 +173,7 @@ test('compose encrypts before sending; reading decrypts locally and renders plai
 
     location.hash = '#/nieuw';
     await route();
-    element('recipient').value = 'Anna';
+    element('recipient').value = 'anna-sub';
     element('text').value = 'Opnieuw';
     element('message-key').value = key;
     element('hmac-key').value = HMAC_KEY;

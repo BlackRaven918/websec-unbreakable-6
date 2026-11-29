@@ -1,0 +1,9 @@
+.git
+.env
+.local
+node_modules
+**/bin
+**/obj
+**/keys.json*
+test-results
+playwright-report

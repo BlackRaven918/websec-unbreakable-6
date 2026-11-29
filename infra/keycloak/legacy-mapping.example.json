@@ -1,0 +1,8 @@
+{
+  "issuer": "https://localhost:8443/auth/realms/unbreakable",
+  "users": {
+    "Anna": "replace-with-anna-sub-from-users-json",
+    "Bram": "replace-with-bram-sub-from-users-json",
+    "Chris": "replace-with-chris-sub-from-users-json"
+  }
+}
