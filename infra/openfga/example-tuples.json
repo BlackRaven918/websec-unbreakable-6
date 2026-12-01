@@ -1,0 +1,4 @@
+[
+  { "username": "anna", "relation": "sender", "object": "message:example" },
+  { "username": "bram", "relation": "recipient", "object": "message:example" }
+]

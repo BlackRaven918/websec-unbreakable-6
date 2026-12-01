@@ -34,9 +34,24 @@ jobs:
       group: deployment-g06
       cancel-in-progress: false
     env:
-      COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME }}
+      # Actions Variables
       APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+      APP_HTTPS_PORT: ${{ vars.APP_HTTPS_PORT }}
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      COMPOSE_FILE: ${{ vars.COMPOSE_FILE }}
+      COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME }}
       LE_EMAIL: ${{ vars.LE_EMAIL }}
+      # Actions Secrets
+      APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+      BW_ADMIN_PASSWORD: ${{ secrets.BW_ADMIN_PASSWORD }}
+      BW_ADMIN_USERNAME: ${{ secrets.BW_ADMIN_USERNAME }}
+      FGA_DB_PASSWORD: ${{ secrets.FGA_DB_PASSWORD }}
+      KC_ADMIN_PASSWORD: ${{ secrets.KC_ADMIN_PASSWORD }}
+      KC_ADMIN_USERNAME: ${{ secrets.KC_ADMIN_USERNAME }}
+      KC_DB_PASSWORD: ${{ secrets.KC_DB_PASSWORD }}
+      KC_TEST_ANNA_PASSWORD: ${{ secrets.KC_TEST_ANNA_PASSWORD }}
+      KC_TEST_BRAM_PASSWORD: ${{ secrets.KC_TEST_BRAM_PASSWORD }}
+      KC_TEST_CHRIS_PASSWORD: ${{ secrets.KC_TEST_CHRIS_PASSWORD }}
     steps:
       - name: Checkout gecontroleerde commit
         uses: actions/checkout@v6
@@ -50,6 +65,7 @@ jobs:
           set -euo pipefail
           : "${COMPOSE_PROJECT_NAME:?Stel COMPOSE_PROJECT_NAME in bij Actions Variables}"
           : "${APP_DOMAIN:?Stel APP_DOMAIN in bij Actions Variables}"
+          : "${APP_ORIGIN:?Stel APP_ORIGIN in bij Actions Variables}"
           : "${LE_EMAIL:?Stel LE_EMAIL in bij Actions Variables}"
           docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml config --quiet
 
@@ -72,7 +88,17 @@ jobs:
             up -d --no-build --wait --wait-timeout 180; then
             docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml ps --all
             docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml \
-              logs --no-color --tail 100 app db bunkerweb bw-scheduler
+              logs --no-color --tail 100 app db bunkerweb bw-scheduler keycloak openfga openfga-init
+            exit 1
+          fi
+
+          # Realm, client, test users and the user directory for the app.
+          # keycloak-init is idempotent and sits in the "setup" profile, so `up` skips it.
+          if ! docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml \
+            run --rm keycloak-init > /dev/null; then
+            echo "keycloak-init mislukt. Logs van Keycloak:"
+            docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml \
+              logs --no-color --tail 100 keycloak
             exit 1
           fi
 
@@ -84,7 +110,7 @@ jobs:
             echo "HTTPS-healthcheck via BunkerWeb mislukt. Containerstatus en logs:"
             docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml ps --all
             docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml \
-              logs --no-color --tail 100 app db bunkerweb bw-scheduler
+              logs --no-color --tail 100 app db bunkerweb bw-scheduler keycloak openfga openfga-init
             exit 1
           fi
 

@@ -11,4 +11,11 @@ public class UnbreakableContext : DbContext
     }
 
     public DbSet<Message> Messages { get; set; }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Message>().Property(message => message.AuthorizationState)
+            .HasDefaultValue(AuthorizationState.Unmapped);
+        modelBuilder.Entity<Message>().Property(message => message.AuthorizationRetryAt);
+    }
 }

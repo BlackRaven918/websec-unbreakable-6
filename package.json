@@ -1,0 +1,10 @@
+{
+  "name": "unbreakable-auth-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:crypto": "node --test app/tests/crypto.test.mjs",
+    "test:auth": "node --env-file=.env scripts/test-auth.mjs"
+  },
+  "devDependencies": { "playwright": "1.65.1" }
+}

@@ -1,0 +1,27 @@
+# Only for APP_DOMAIN=localhost; do not use the local CA for public deployments.
+services:
+  bunkerweb:
+    ports: !override
+      - "127.0.0.1:${APP_HTTPS_PORT:-8443}:8443"
+  bw-scheduler:
+    environment:
+      AUTO_LETS_ENCRYPT: "no"
+      USE_CUSTOM_SSL: "yes"
+      CUSTOM_SSL_CERT: /local-tls/localhost.crt
+      CUSTOM_SSL_KEY: /local-tls/localhost.key
+    volumes:
+      - ./.local/tls:/local-tls:ro
+  app:
+    build:
+      context: ./app
+      network: host
+      secrets:
+        - build_resolv
+    environment:
+      SSL_CERT_FILE: /local-tls/ca.crt
+    volumes:
+      - ./.local/tls/ca.crt:/local-tls/ca.crt:ro
+secrets:
+  # Local WSL resolver; BuildKit's daemon-level public DNS is unreachable here.
+  build_resolv:
+    file: /etc/resolv.conf

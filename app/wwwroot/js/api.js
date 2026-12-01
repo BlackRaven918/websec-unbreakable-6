@@ -1,20 +1,12 @@
 // Praat met de API. Alles wat de SPA weet, komt van hier.
 
 import { isEncrypted, MARKER } from './crypto.js';
-
-const USER_KEY = 'unbreakable_user';
-
-export function currentUser() {
-    return localStorage.getItem(USER_KEY);
-}
-
-export function setUser(name) {
-    localStorage.setItem(USER_KEY, name);
-}
+import { accessToken, expireSession } from './auth.js';
+export { currentUser } from './auth.js';
 
 async function call(method, path, body) {
-    const headers = { 'X-User': currentUser() || '' };
-    const options = { method, headers };
+    const headers = { 'Authorization': 'Bearer ' + await accessToken() };
+    const options = { method, headers, cache: 'no-store' };
 
     if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
@@ -22,11 +14,18 @@ async function call(method, path, body) {
     }
 
     const response = await fetch('/api' + path, options);
+    if (response.status === 401) {
+        expireSession();
+        throw new Error('Je sessie is verlopen of ongeldig. Meld je opnieuw aan.');
+    }
     if (!response.ok) {
-        throw new Error(`${method} ${path} gaf ${response.status}`);
+        const error = new Error(`${method} ${path} gaf ${response.status}`);
+        error.status = response.status;
+        throw error;
     }
 
     const type = response.headers.get('Content-Type') || '';
+    if (response.status === 204) return null;
     return type.includes('application/json') ? response.json() : response.text();
 }
 
