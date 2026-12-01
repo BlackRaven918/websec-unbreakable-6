@@ -131,7 +131,9 @@ oude tokens en oude issuergebonden migraties worden niet automatisch geaccepteer
 
 De proxy routeert `/auth/` naar Keycloak. Keycloak gebruikt `start` met HTTP alleen
 achter de proxy, een vaste HTTPS-hostname en vertrouwde `X-Forwarded-*`-headers uit
-het controlenetwerk. Beheerconsole: `${APP_ORIGIN}/auth/admin/`. Meld aan met de
+het controlenetwerk. De beheerconsole en de `master`-realm zijn publiek geblokkeerd in
+BunkerWeb. Open ze via een tunnel: `ssh -N -L 7080:127.0.0.1:7080 gebruiker@server`
+en surf naar `http://127.0.0.1:7080/auth/admin/`. Meld aan met de
 beheerder uit `.env`; de bootstrapvariabelen maken uitsluitend bij de eerste start
 een tijdelijke beheerder aan. Roteer/beheer dat account via Keycloak. De API bezit
 geen beheerderscredentials. Poort 7080 is alleen een lokale HTTP-beheer/backchannel-
@@ -210,7 +212,7 @@ Herstartcontrole: noteer de uitvoer van `/run/identity/users.json`, voer
 en controleer discovery en login opnieuw. IDs, realm/client en directory moeten
 gelijk blijven. Bij problemen: `docker compose logs --tail=80 keycloak app bw-scheduler`.
 Log of deel nooit tokens of requestbodies met sleutelvelden.
-`infra/bunkerweb/modsec/private-auth-audit.conf` beperkt auditrecords voor `/auth/`
+De instelling `CUSTOM_CONF_MODSEC_private-auth-audit` van `bw-scheduler` beperkt auditrecords voor `/auth/`
 en `/api/` tot transactiemetadata (`AZ`), zodat headers en bodies met tokens of
 sleutels niet in ModSecurity-auditlogs worden gekopieerd. WAF-detectie en blokkering
 blijven actief, evenals de bestaande requestlimiet en foutdrempel. De browsertest

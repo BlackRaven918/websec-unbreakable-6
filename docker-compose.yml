@@ -106,6 +106,9 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HTTP_RELATIVE_PATH: /auth
       KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
+      # The admin console only works via an SSH tunnel to 127.0.0.1:7080;
+      # BunkerWeb blocks /auth/admin and the master realm for the public.
+      KC_HOSTNAME_ADMIN: http://127.0.0.1:7080/auth
       KC_PROXY_HEADERS: xforwarded
       KC_PROXY_TRUSTED_ADDRESSES: 10.20.30.0/24
       KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_ADMIN_USERNAME:-admin}"
@@ -224,6 +227,18 @@ services:
       REVERSE_PROXY_INTERCEPT_ERRORS: "no"
       ALLOWED_METHODS: "GET|POST|HEAD|DELETE|OPTIONS"
       REFERRER_POLICY: no-referrer
+      # Custom configs in the Docker integration come from these settings
+      # (or /data of the scheduler); /etc/bunkerweb/configs is Linux-only.
+      # Keycloak admin console, admin API and master realm stay off the internet.
+      CUSTOM_CONF_SERVER_HTTP_block-keycloak-admin: |
+        location = /auth/admin { return 403; }
+        location ^~ /auth/admin/ { return 403; }
+        location = /auth/realms/master { return 403; }
+        location ^~ /auth/realms/master/ { return 403; }
+      # Tokens and message keys must never be copied into ModSecurity audit records.
+      # Phase 5 runs after CRS, including for rejected requests.
+      CUSTOM_CONF_MODSEC_private-auth-audit: |
+        SecRule REQUEST_URI "@rx ^/(?:auth/|api/)" "id:100100,phase:5,pass,nolog,ctl:auditLogParts=-BCEFH"
 
       AUTO_LETS_ENCRYPT: "yes"
       EMAIL_LETS_ENCRYPT: "${LE_EMAIL:?Set LE_EMAIL in .env}"
@@ -231,7 +246,6 @@ services:
       REDIRECT_HTTP_TO_HTTPS: "yes"
     volumes:
       - bw-storage:/data
-      - ./infra/bunkerweb/modsec/private-auth-audit.conf:/etc/bunkerweb/configs/modsec/private-auth-audit.conf:ro
     networks:
       - bw-control
     restart: unless-stopped
