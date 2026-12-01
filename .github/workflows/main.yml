@@ -34,9 +34,23 @@ jobs:
       group: deployment-g06
       cancel-in-progress: false
     env:
-      COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME }}
+      # Actions Variables
       APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+      APP_HTTPS_PORT: ${{ vars.APP_HTTPS_PORT }}
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      COMPOSE_FILE: ${{ vars.COMPOSE_FILE }}
+      COMPOSE_PROJECT_NAME: ${{ vars.COMPOSE_PROJECT_NAME }}
       LE_EMAIL: ${{ vars.LE_EMAIL }}
+      # Actions Secrets
+      APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+      BW_ADMIN_PASSWORD: ${{ secrets.BW_ADMIN_PASSWORD }}
+      BW_ADMIN_USERNAME: ${{ secrets.BW_ADMIN_USERNAME }}
+      FGA_DB_PASSWORD: ${{ secrets.FGA_DB_PASSWORD }}
+      KC_ADMIN_PASSWORD: ${{ secrets.KC_ADMIN_PASSWORD }}
+      KC_ADMIN_USERNAME: ${{ secrets.KC_ADMIN_USERNAME }}
+      KC_TEST_ANNA_PASSWORD: ${{ secrets.KC_TEST_ANNA_PASSWORD }}
+      KC_TEST_BRAM_PASSWORD: ${{ secrets.KC_TEST_BRAM_PASSWORD }}
+      KC_TEST_CHRIS_PASSWORD: ${{ secrets.KC_TEST_CHRIS_PASSWORD }}
     steps:
       - name: Checkout gecontroleerde commit
         uses: actions/checkout@v6
@@ -50,6 +64,7 @@ jobs:
           set -euo pipefail
           : "${COMPOSE_PROJECT_NAME:?Stel COMPOSE_PROJECT_NAME in bij Actions Variables}"
           : "${APP_DOMAIN:?Stel APP_DOMAIN in bij Actions Variables}"
+          : "${APP_ORIGIN:?Stel APP_ORIGIN in bij Actions Variables}"
           : "${LE_EMAIL:?Stel LE_EMAIL in bij Actions Variables}"
           docker compose -p "$COMPOSE_PROJECT_NAME" -f docker-compose.yml config --quiet
 
